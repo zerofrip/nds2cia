@@ -204,12 +204,12 @@ Notes:
 
 ## 8. 3DS port, stage 2: ARM32 runtime, first target, memory budget (2026-12-21)
 
-**ARM32 context switch.** `port/nitro-pc.patch` adds a 32-bit ARM variant to `nitro-pc`'s `context.c` (AAPCS with VFP:
-r4-r11, d8-d15, sp and lr saved in the thread's slot; same structure as the arm64 variant). `tools/n2c_lift.py` copies
-`nitro-pc` (and the `sdk` headers it includes) from the Nds Game Studio checkout to its output folder, applies the patch
-there and compiles the copy; the checkout itself is not changed. `port/ngs-commit.txt` records the commit the patch was
-made for. With the patch, all 13 common runtime files compile with devkitARM, and the game's `OS_SaveContext`/
-`OS_LoadContext` are replaced by the runtime's again. The ARM32 code has not run yet (it runs once the game starts).
+**ARM32 context switch.** A 32-bit ARM variant of `nitro-pc`'s `context.c` (AAPCS with VFP: r4-r11, d8-d15, sp and lr
+saved in the thread's slot; same structure as the arm64 variant). The 3DS changes to the runtime are kept on the `3ds`
+branch of the owner's fork of Nds Game Studio (`zerofrip/nds-game-studio`); `tools/n2c_lift.py` compiles the runtime
+from that checkout. With this change, all 13 common runtime files compile with devkitARM, and the game's
+`OS_SaveContext`/`OS_LoadContext` are replaced by the runtime's again. The ARM32 code has not run yet (it runs once the
+game starts).
 
 **First target: Super Mario 64 DS (`ASMP`) instead of Black 2.** The runtime loads the whole ROM into memory
 (`os_file_load`). The Black 2 ROM is 512 MB, more than the 3DS has; it needs reads from the file on demand first. SM64DS
@@ -229,7 +229,7 @@ main stack. A 3DS executable and its `.bss` are loaded from 0x00100000, so code 
 profile of the runtime is therefore needed: frame size 256 × 192, smaller polygon lists and texture arena, no GBA slot,
 smaller stacks. These sizes are a plan; none of them is measured on the console yet.
 
-**Next steps:** the 3DS profile above (as part of `port/nitro-pc.patch`), a 3DS OS layer (`os.h`: memory with the
+**Next steps:** the 3DS profile above (on the fork's `3ds` branch), a 3DS OS layer (`os.h`: memory with the
 mirrors of section 4, files on the SD card, threads, events, time, sound through the DSP). The runtime talks to the PC
 launcher through shared memory (frames) and standard input (keys); the 3DS OS layer can play the launcher's part (copy
 the frames to the 3DS screens, send the 3DS buttons as input packets), so the runtime itself needs few changes. Then link,
