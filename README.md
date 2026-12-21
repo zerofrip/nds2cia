@@ -1,10 +1,10 @@
 # nds2cia
 
-Nintendo DS ゲームを 3DS 上でネイティブ(エミュレータを使わずに)動かす方法の調査と実験。
+Research and experiments on running Nintendo DS games natively on the 3DS (without an emulator).
 
-- [docs/RESEARCH.md](docs/RESEARCH.md): 静的コンパイル(ネイティブ移植)の調査報告
-- `tools/ndsinfo.py`: ROM のヘッダ、ARM9/ARM7、オーバーレイ表を表示する(何も書き出さない)
-- `tools/gcc_survey.sh`: dsd/mwcc 形式のデコンパイルを devkitARM GCC で構文チェックし、ファイルごとの最初のエラーを記録する
-- `experiments/memprobe`: 3DS で DS のアドレスにメモリを配置できるかを調べる実機プローブ
+- [docs/RESEARCH.md](docs/RESEARCH.md): research report on static compilation (native ports)
+- `tools/ndsinfo.py`: prints a ROM's header, ARM9/ARM7 and overlay table (writes nothing)
+- `tools/gcc_survey.sh`: syntax-checks a dsd/mwcc-style decompilation with devkitARM GCC and records the first error of each file
+- `experiments/memprobe`: console probe that checks whether a 3DS app can place memory and code at DS addresses
 
-このリポジトリにはゲームのコードやデータを含めません。ROM と、ROM から作ったものはすべて手元だけで扱います。
+This repository contains no game code or data. ROMs and everything derived from them stay on the local machine.

@@ -1,126 +1,179 @@
-# 静的コンパイルによる DS ゲームの 3DS ネイティブ実行: 調査報告(第 1 回、2026-12-21)
+# Running DS games natively on the 3DS by static compilation: research report (2nd edition, 2026-12-21)
 
-## 1. 結論
+## 1. Conclusions
 
-- **速度の面では、ネイティブ移植はエミュレーションより桁違いに有利。** 既存の移植例は、New 3DS で 60 fps(Pokémon
-  Black 2/White 2)、旧 3DS でもフルスピード(HeartGold/SoulSilver、Platinum)と報告している。一方、NooDS-3DS は
-  Solatorobo を含む多くの 3D ゲームで実時間の 30〜65% しか出ない。
-- **ただし、方式ごとに必要なものがまったく違う。**
-  - (A) デコンパイル(ゲームを C に戻したもの)があるゲームは、C を 3DS 向けにコンパイルし、DS のハードウェアを
-    SDK の下でソフトウェア実装する方式が現実的。既存の移植はすべてこの方式。
-  - (B) デコンパイルなしで機械語を変換する汎用ツールは、性能と正しさの両面で課題が大きい(第 4 章)。
-- **Solatorobo は (A) に向いている。** デコンパイルはコードの 98.4% が一致しており(8,287 関数中 8,235)、
-  一致していない関数にも C の草稿がある。devkitARM GCC での構文チェックでは、型を 1 か所直すだけで
-  1,903 ファイル中 1,798 ファイル(94.5%)が通った(第 3 章)。
-- **汎用部分(DS ハードウェア/SDK の互換層)は、ゲームをまたいで再利用できる。** NitroSDK/TwlSDK/NitroSystem を使う
-  ゲームは同じ API を使っており、Black 2/White 2 の移植の互換層(`port/nitro`、GPL-3.0)がそのまま土台になる。
-  「nds2cia」の汎用部分はこの互換層であり、ゲームごとの部分はデコンパイルと、ゲーム固有の修正である。
+- **For speed, a native port beats emulation by a wide margin.** Existing ports report 60 fps on the New 3DS
+  (Pokémon Black 2/White 2) and full speed even on the old 3DS (HeartGold/SoulSilver, Platinum). NooDS-3DS reaches only
+  30–65% of real time in many 3D games, Solatorobo included.
+- **The approaches need very different things.**
+  - (A) For a game with a decompilation (the game turned back into C), compile the C for the 3DS and implement the DS
+    hardware in software below the SDK. Every existing port uses this approach.
+  - (B) A generic tool that translates machine code without a decompilation but keeps hardware emulation has large
+    performance and correctness problems (section 2).
+  - (E) There is an existing generic implementation that translates the ARM machine code to C and runs it on a PC
+    implementation of NitroSDK: Nds Game Studio's `arm2c.py` + `nitro-pc` (MIT). On the PC it has recipes for 113 titles,
+    and Black 2, HeartGold, SM64DS and others start and display (section 6). It is the first candidate for the generic
+    part on the 3DS. It has not been built or run on a 3DS yet.
+- **On the console, a 3DS app can place memory at DS addresses (section 4).** Heap memory could be mirrored to
+  0x02000000 and 0x04000000, and code at 0x02000000 ran. Catching I/O writes with an exception costs 5.4 µs per write, so
+  I/O must be called directly from the translated code or the SDK implementation, not trapped.
+- **Solatorobo: method E first, method A as the fallback.** All 19 code modules of the local ROM match the decompilation
+  (section 3.1), so its dsd configuration can produce a method E recipe. Method A is feasible as a fallback: 98.4% of the
+  code is matched (8,235 of 8,287 functions) and drafts exist for the rest, and after one type fix 1,798 of 1,903 files
+  (94.5%) pass a devkitARM GCC syntax check (section 3).
+- **The generic part (DS hardware/SDK layer) is reusable across games.** Games built on NitroSDK/TwlSDK/NitroSystem use
+  the same API. The planned base for nds2cia's generic part is `nitro-pc` (MIT). The compatibility layer of the
+  Black 2/White 2 port (`port/nitro`, GPL-3.0) serves as a reference for what `nitro-pc` lacks (for example parts of 3D).
 
-## 2. 方式の比較
+## 2. Comparison of approaches
 
-| 方式 | 内容 | 汎用性 | 速度 | 主な課題 |
+| Approach | What it does | Generality | Speed | Main problems |
 |---|---|---|---|---|
-| A. デコンパイル + 互換層 | ゲームの C と SDK の C を GCC で ARM11 向けにコンパイル。DS のハードウェア(メモリ、I/O レジスタ、DMA、割り込み、2D/3D、音、カード)を SDK の下でソフトウェア実装する | 互換層は汎用、ゲームはデコンパイルが必要 | 最高(ネイティブ、60 fps の例あり) | デコンパイルの完成度。MWCC 固有の構文。構造体レイアウト。SDK の手書きアセンブラ |
-| B. 静的リコンパイル | ARM の機械語を C(または ARM11 コード)に変換し、ハードウェアはエミュレータの実装を使う(ndsrecomp 方式) | 高い | エミュレータ +10〜35% 程度(推定) | 2D/3D などのハードウェアのエミュレーションが残る(NooDS では時間の約半分)。静的に見つからないコード(ndsrecomp の SM64DS で ARM7 の 31%)にはインタプリタ/JIT が必要 |
-| C. 元の機械語を直接実行 | ARMv5 のコードを ARM11 でそのまま実行し、DS のアドレスにメモリを配置する。I/O だけ横取りする | 高い | 高い(CPU 部分はネイティブ) | 3DS でその配置ができるか(第 4 章、未確認)。SWI(BIOS 呼び出し)と CP15 命令の書き換え。I/O アクセスのトラップのコスト。未アラインのロードの挙動差 |
-| D. エミュレータの改良 | NooDS-3DS の JIT 再設計など | 全ゲーム | +5〜10%(JIT_M2_DESIGN §8 の推定) | 描画など CPU 以外が時間の約半分 |
+| A. Decompilation + compatibility layer | Compile the game's C and the SDK's C with GCC for the ARM11. Implement the DS hardware (memory, I/O registers, DMA, interrupts, 2D/3D, sound, card) in software below the SDK | Layer is generic; each game needs a decompilation | Best (native; 60 fps examples exist) | Decompilation completeness. MWCC-specific syntax. Struct layout. Hand-written SDK assembly |
+| B. Static recompilation | Translate the ARM machine code to C (or ARM11 code) and keep the emulator's hardware implementation (the ndsrecomp approach) | High | Emulator +10–35% (estimate) | Hardware emulation such as 2D/3D remains (about half of NooDS's time). Code not found statically (31% of ARM7 for SM64DS in ndsrecomp) needs an interpreter/JIT |
+| C. Run the original machine code directly | Run the ARMv5 code unchanged on the ARM11 with memory at the DS addresses, trapping only I/O | High | High for the CPU part (unmeasured) | Mirrors at 0x02000000 and 0x04000000 and execution at 0x02000000 are confirmed; other regions (0x00000000/ITCM and others) are unverified. I/O traps cost 5.37 µs per write (measured). SWI (BIOS calls) and CP15 instructions must be rewritten. Unaligned loads behave differently |
+| E. Machine code → C + SDK implementation (Nds Game Studio) | Translate the ARM machine code to C from function positions (a recipe) and replace the SDK functions with a PC implementation (`nitro-pc`). No game C needed | High (given a recipe) | Unmeasured on the 3DS (expected high: no interpreter) | Making recipes (from dsd's `symbols.txt`). Porting `nitro-pc` to the 3DS (graphics, sound, OS layer). Unimplemented 2D/3D features |
+| D. Improve the emulator | NooDS-3DS JIT redesign and similar | All games | +5–10% (estimate in JIT_M2_DESIGN §8) | Non-CPU work such as rendering is about half of the time |
 
-既存の移植(手元の `ds-decomp/3ds-port`):
+Existing ports (local `ds-decomp/3ds-port`):
 
-| 移植 | 元 | 方式 | 報告されている速度 |
+| Port | Source | Approach | Reported speed |
 |---|---|---|---|
-| Black-And-White-2-3DS | pret 系のデコンパイル(完全) | A。互換層 `port/nitro` 約 9.7 万行、PICA200 による 3D | New 3DS で 60 fps(30 Hz のフィールドを補間) |
-| pokeplatinum-3ds / 3ds-platinum | pret/pokeplatinum | A | New 3DS 向け |
-| kohjoh / sinjoh | HGSS / Platinum のデコンパイル | A(軽量ランタイム) | 旧 3DS でフルスピード |
-| sm64ds-3ds / super-mario-64-3ds | sm64ds-decomp | A | 開発中 / 安定版 |
-| ndsrecomp | 任意の ROM | B(x64、Dynarmic の JIT と併用) | PC 向け。3DS 向けではない |
+| Black-And-White-2-3DS | pret-style decompilation (complete) | A. Compatibility layer `port/nitro`, about 97k lines; 3D through the PICA200 | 60 fps on New 3DS (30 Hz field interpolated) |
+| pokeplatinum-3ds / 3ds-platinum | pret/pokeplatinum | A | For New 3DS |
+| kohjoh / sinjoh | HGSS / Platinum decompilations | A (lightweight runtime) | Full speed on old 3DS |
+| sm64ds-3ds / super-mario-64-3ds | sm64ds-decomp | A | In development / stable |
+| ndsrecomp | Any ROM | B (x64, together with the Dynarmic JIT) | PC only, not 3DS |
 
-## 3. Solatorobo の調査
+## 3. Solatorobo
 
-### 3.1 ROM(`tools/ndsinfo.py` の出力、手元の USA 版ダンプ)
+### 3.1 ROM (output of `tools/ndsinfo.py`, local USA dump)
 
-- ゲームコード VCDE、DSi 拡張(unitcode 2)、64 MB イメージ(使用 0x3c7d800 バイト)。ファイル数 1,902。
-- ARM9: 0x02004000 に 0x5527c バイト(圧縮)。オーバーレイ 16 個(RAM 上の合計 0x196480 バイト、すべて圧縮)。
-  ロードアドレスは 3 種類(0x0214b1a0, 0x021ccda0, 0x021fa6a0)。
-- ARM7: 0x02380000 に 0x2909c バイト。ARM7 のオーバーレイはなし。
-- DSi 用の arm9i: 0x02400000 に 0x2afa0 バイト。
+- Game code VCDE, DSi-enhanced (unit code 2), 64 MB image (0x3c7d800 bytes used), 1,902 files.
+- ARM9: 0x5527c bytes at 0x02004000 (compressed). 16 overlays (0x196480 bytes in RAM in total, all compressed) with three
+  load addresses (0x0214b1a0, 0x021ccda0, 0x021fa6a0).
+- ARM7: 0x2909c bytes at 0x02380000, no ARM7 overlays.
+- DSi arm9i: 0x2afa0 bytes at 0x02400000.
 
-ROM 全体の SHA-1 はデコンパイルの `solatorobo_usa.sha1` と一致しない。デコンパイル側は DSi 拡張 ROM を再構築できないので
-モジュール単位で一致を確認しており、全体のハッシュの違いはイメージの切り詰め方の違いかもしれない。モジュール単位で
-照合するには dsd(Rust 製)が必要で、この環境にはまだない。
+The SHA-1 of the whole ROM does not match the decompilation's `solatorobo_usa.sha1`, not even when cut to the used size.
+The ROM was therefore extracted with dsd 0.12.1 (built with the patches that come with the decompilation), and the module
+hashes of the configuration made by `dsd init` were compared with the decompilation's `config/usa/arm9/config.yaml`.
+**All 19 modules (ARM9 main, ITCM, DTCM, 16 overlays) match.** The whole-file difference lies outside the modules, and the
+ROM can be used with the decompilation as it is.
 
-### 3.2 デコンパイル(`ds-decomp/solatorobo-decomp`)
+### 3.2 Decompilation (`ds-decomp/solatorobo-decomp`)
 
-- コンパイラは MWCC dsi/1.3、言語は C++(一部 C)。ゲームのソース約 1,630 ファイル、ライブラリ 271 ファイル
-  (NitroSDK の os/gx/fx/fs/card/mi/snd/wm など、NitroSystem の g3d/g2d/snd/gfd/fnd、MSL、ランタイム、Mobiclip)。
-- 一致は 98.4%。一致していない 52 項目には `#ifdef NONMATCHING` の草稿があり、うち 20 は「fakematch」として記録されている。
-- ARM7 はデコンパイルされていない(SDK の ARM7 コンポーネント)。互換層では、BW2 の移植と同様に ARM7 のサービス
-  (サウンドシーケンサ、カード、RTC、タッチ、無線)を実装する必要がある。
-- ROM 内のデータ(文字列プールなど)の一部は、ビルド時に ROM から `romdata/*.inc` として抽出される(dsd が必要)。
+- Compiler MWCC dsi/1.3, language C++ (some C). About 1,630 game source files and 271 library files (NitroSDK
+  os/gx/fx/fs/card/mi/snd/wm and others, NitroSystem g3d/g2d/snd/gfd/fnd, MSL, runtime, Mobiclip).
+- 98.4% matched. The 52 unmatched items have `#ifdef NONMATCHING` drafts; 20 of them are recorded as "fakematch".
+- The ARM7 binary is not decompiled (it is the SDK's ARM7 component). As in the BW2 port, the layer must implement the ARM7
+  services (sound sequencer, card, RTC, touch, wireless).
+- Some ROM data (string pools and similar) is extracted from the ROM at build time as `romdata/*.inc` (needs dsd).
 
-### 3.3 GCC でのコンパイル可否(`tools/gcc_survey.sh`)
+### 3.3 Does it compile with GCC? (`tools/gcc_survey.sh`)
 
-devkitARM GCC(`-march=armv6k`、`-fsyntax-only`)で全 1,903 ファイルをチェックした。
+All 1,903 files were checked with devkitARM GCC (`-march=armv6k`, `-fsyntax-only`).
 
-| 条件 | 通過 | エラー |
+| Condition | Pass | Error |
 |---|---|---|
-| そのまま | 861 | 1,042 |
-| `u64`/`s64` を 4 バイト境界にした場合 | 1,798(94.5%) | 105 |
+| As is | 861 | 1,042 |
+| `u64`/`s64` aligned to 4 bytes | 1,798 (94.5%) | 105 |
 
-- 最初の 940 件のエラーは、すべて構造体サイズの静的チェック(`SIZE_ASSERT`)。MWCC は 64 ビット整数を 4 バイト境界に
-  置くが、GCC の EABI は 8 バイト境界に置く。`typedef` に `__attribute__((aligned(4)))` を付けると解消した。
-  構造体のレイアウトを DS と同じに保てるので、ROM 内のデータをそのまま構造体として読む処理にも都合がよい。
-- 残り 105 件の内訳:
-  - ライブラリ 62 件: ほとんどが MWCC の `asm void f() { ... }` 形式の手書きアセンブラ(OS のコンテキスト切り替え、
-    行列演算、メモリコピー、SHA-1、Mobiclip の映像デコーダ)。移植では C の実装か互換層の実装に置き換える。
-  - ゲーム 24 件: MWCC のインラインアセンブラ(`asm` ブロック)、`#` を含むマクロ、`volatile` 参照、
-    C++ の細かい規則違反、コピープロテクト(ov004、DSProt)。ov004 は移植ではスタブにする。
-  - ROM 由来のデータの include が 19 件(dsd での抽出が必要)。
-- これは構文チェックだけで、リンクと実行はまだ試していない。互換層を除くと、ゲーム側で必要な修正は数十か所の見込み。
+- The first 940 errors are all the static struct-size check (`SIZE_ASSERT`). MWCC aligns 64-bit integers to 4 bytes,
+  GCC's EABI to 8 bytes. `__attribute__((aligned(4)))` on the `typedef` fixes them. This keeps the struct layout identical
+  to the DS, which also suits code that reads ROM data directly as structs.
+- The remaining 105 errors:
+  - Libraries, 62: mostly MWCC `asm void f() { ... }` hand-written assembly (OS context switch, matrix math, memory copy,
+    SHA-1, the Mobiclip video decoder). A port replaces them with C or with the layer's implementation.
+  - Game, 24: MWCC inline assembly (`asm` blocks), macros containing `#`, a `volatile` reference, small C++ rule
+    violations, copy protection (ov004, DSProt). A port stubs ov004.
+  - Includes of ROM-derived data, 19 (need extraction with dsd).
+- This is a syntax check only; linking and running have not been tried. Apart from the layer, the game side is expected to
+  need a few dozen fixes.
 
-### 3.4 移植作業の見積もり(方式 A)
+### 3.4 Effort estimate (approach A)
 
-| 作業 | 内容 | 見込み |
+| Work | Content | Estimate |
 |---|---|---|
-| ビルド基盤 | dsd での抽出、GCC でのビルド、オーバーレイのリンク(BW2 の方式) | 中 |
-| 互換層 | BW2 の `port/nitro` を流用(メモリ、I/O、DMA、割り込み、スレッド、FS、ARM7 サービス) | 中(流用できれば) |
-| 3D | NitroSystem G3d の GX コマンドを PICA200 で描画(BW2 の `port_gx3d_pica.c`) | 大(Solatorobo は 3D が中心) |
-| 映像 | Mobiclip(ムービー)の C 実装 | 中 |
-| ゲーム固有の修正 | 上の 24 ファイル、C++ の差、レイアウトに依存するコード | 中 |
-| DSi 拡張 | DS モードで動かす(BW2 と同じく `OS_IsRunOnTwl()` を FALSE) | 小 |
+| Build system | Extraction with dsd, GCC build, overlay linking (as in BW2) | Medium |
+| Compatibility layer | Reuse BW2's `port/nitro` (memory, I/O, DMA, interrupts, threads, FS, ARM7 services) | Medium (if reusable) |
+| 3D | Draw NitroSystem G3d's GX commands with the PICA200 (BW2's `port_gx3d_pica.c`) | Large (Solatorobo is mostly 3D) |
+| Video | C implementation of Mobiclip (movies) | Medium |
+| Game-specific fixes | The 24 files above, C++ differences, layout-dependent code | Medium |
+| DSi enhancements | Run in DS mode (`OS_IsRunOnTwl()` FALSE, as in BW2) | Small |
 
-## 4. 汎用方式 C の実機確認(未完)
+## 4. Console check of DS-address placement
 
-方式 C(元の機械語を直接実行)が成り立つには、3DS のアプリが DS のアドレス(0x02000000 のメイン RAM、0x04000000 の I/O など)に
-メモリを配置できる必要がある。`experiments/memprobe` で実機確認を始めた。
+Approach C (run the original machine code directly) and approach E (run translated code at the DS addresses) both need a
+3DS app to place memory at the DS addresses (main RAM at 0x02000000, I/O at 0x04000000 and so on). `experiments/memprobe`
+checked this on a New 3DS (Luma3DS, 3dsx started through the netloader), one item per run (`target=`/`tests=` in
+`options.txt`).
 
-- 1 回目(全項目を一度に実行)で、本体が応答しなくなった(画面は黒、FTP と入力の送信も応答なし)。最初の項目
-  (0x00000000 へのメモリ確保)が原因の可能性がある。本体の再起動が必要。
-- プローブを 1 回 1 項目に分けた(`options.txt` の `target=`/`tests=`)。再起動後に、危険の少ない順
-  (未アラインのロード → 0x02000000 へのミラー → 実行 → トラップのコスト)で確認する。
-- 方式 C の、ほかの既知の課題:
-  - DS の `swi`(BIOS 呼び出し)は 3DS では Horizon のシステムコールになるので、全箇所を書き換える必要がある。
-  - CP15 の命令(キャッシュ/TCM の設定)はユーザーモードでは実行できない。
-  - I/O レジスタの書き込みを例外で横取りすると、1 回ごとにカーネルを往復する。ゲームはフレームごとに多数の
-    レジスタを書くので、SDK の関数を互換層の実装に差し替えないと遅すぎる可能性が高い。そうなると方式 A と
-    同じ互換層が必要になる。
+| Item | Result |
+|---|---|
+| Unaligned word load (`ldr` at address +1) | `55443322`: ARMv6 behavior (no rotation), unlike the DS's ARMv5 (`11443322`). `ldrh` also behaves as on ARMv6 |
+| `svcControlMemory` ALLOC at a DS address | Not tested (left out of later runs; mirrors are sufficient, so it is not required) |
+| Heap mirrored to 0x02000000 (4 MB) with `svcControlProcessMemory` MAP | Succeeds; reads and writes through the mirror are correct |
+| The same at 0x04000000 (8 KB, I/O) | Succeeds |
+| Run code at 0x02000000 (made RWX with MEMOP_PROT, caches cleaned, then called) | Succeeds (`mov r0,#42; bx lr` returned 42) |
+| 0x04000000 made read-only, writes caught by an exception handler (2,000 writes) | **5.37 µs** per write (about 1,400 ARM11 cycles); a plain read costs 0.034 µs |
 
-## 5. 推奨と次の手順
+Findings:
 
-1. **Solatorobo は方式 A で進める。**
-   1. dsd を用意し(Rust の導入が必要)、ROM から各モジュールを抽出する。
-   2. デコンパイルのモジュールハッシュで、手元の ROM の一致を確認する。
-   3. GCC でリンクまで通す。
-2. 並行して、BW2 の互換層の流用範囲を確認する(TwlSDK/NitroSystem の版の違い、C++ ランタイム、Mobiclip)。
-3. 方式 C の実機プローブを最後まで実行し、汎用方式の可否を確定する。
-4. ライセンス: デコンパイルは CC0、BW2 の移植は GPL-3.0。互換層を流用する場合、nds2cia も GPL-3.0 になる。
-5. 取り扱い: ROM、抽出したデータ、ROM から生成したコードやバイナリは、コミットも外部送信もしない。
+- **After MAP, the source heap is no longer accessible.** Reading it raises a data abort (page permission fault). This is
+  what stopped the console in the 0x02000000 probe: Luma's crash dump shows FAR at the source address 0x0800D000 and a page
+  permission fault. The first run (all items at once) goes through the same check, so the same cause is assumed there.
+  Later runs use only the mirror address.
+- **Memory and code can be placed at DS addresses.** Approach E's "DS address = 3DS address" layout (as in `nitro-pc`'s
+  Win32 build) looks achievable on the 3DS too. Other regions such as around 0x00000000 (ITCM) are unverified.
+- **Implementing I/O with traps is far too slow.** Games touch registers hundreds to thousands of times per frame; at
+  5.4 µs each this eats the frame time. I/O must be called as functions from the translated code or handled by replacing
+  SDK functions.
+- The unaligned-load difference can be absorbed at translation time by replacing those instructions with rotating loads.
+  Approach C, which runs the original machine code, would have to find and rewrite every such instruction.
+- Other known problems of approach C:
+  - The DS's `swi` (BIOS call) is a Horizon system call on the 3DS, so every occurrence must be rewritten.
+  - CP15 instructions (cache/TCM setup) cannot run in user mode.
 
-## 付録: 再現手順
+## 5. Recommendations and next steps
+
+1. **Use approach E (Nds Game Studio's `arm2c.py` + `nitro-pc`) as the base of the generic part and try a 3DS port.**
+   1. Check whether the C produced by `arm2c.py` compiles with devkitARM. The output assumes 32-bit x86; list those
+      assumptions.
+   2. Port the OS layer of `nitro-pc` (`os_posix.c` is the closest), graphics (gfx/gx3d) and sound (snd) to the 3DS. Place
+      memory with the mirrors from section 4.
+   3. Start with titles that have recipes and whose ROMs are available locally: Black 2 (`IREO`), HeartGold (`IPKE`),
+      SM64DS (`ASMP`).
+2. **For Solatorobo, make an approach E recipe from the dsd configuration (`symbols.txt`).** The modules are confirmed to
+   match (3.1). Approach A (compile the decompiled C with GCC) is the means to replace parts that do not work with approach
+   E, or to gain speed if needed.
+3. Use the compatibility layer of approach A (BW2's `port/nitro`) as a reference for what `nitro-pc` lacks (for example the
+   unimplemented 3D features).
+4. Licensing: the decompilation is CC0, `nitro-pc`/`arm2c.py` are MIT, the BW2 port is GPL-3.0. nds2cia becomes GPL-3.0
+   only if BW2 code is reused.
+5. Handling: ROMs, extracted data and code or binaries generated from a ROM (translated C, modules) are never committed or
+   sent anywhere.
+
+## 6. Nds Game Studio (`ds-decomp/nds-game-studio`)
+
+- A PC launcher (Rust/Bevy) plus the translator and runtime in `native/` (MIT). It builds a native module from the user's
+  ROM on the spot; nothing containing game code is distributed.
+- Flow: load the ROM at the DS addresses → translate `symbols.txt` and the ARM machine code to C with `tools/arm2c.py`
+  (about 1,000 lines) → compile with `gcc -m32` (Windows) or clang (Mac) → link with `nitro-pc` (registers, BIOS, threads,
+  2D, 3D, sound, saves; about 7,300 lines of C).
+- Memory layout: on Windows, DS address = host address. On the Mac a 4 GB window is reserved and addressed as
+  `nds_mem + a`.
+- Status (`native/GAMES.md`, automatic check on Windows): recipes for 113 titles. Black 2 (IREO), HeartGold (IPKE), SM64DS
+  (ASMP) and others start and display. Most are "experimental": some crash or show nothing.
+- Known limits: games without named SDK functions do not run. 3D shadows, fog, edge marking and toon tables, 2D mosaic and
+  capture, and per-line effects are not implemented. Thread switching is cooperative.
+- There is no recipe for Solatorobo or DQ9.
+
+## Appendix: how to reproduce
 
 ```sh
 python3 tools/ndsinfo.py <rom.nds>
 python3 <decomp>/tools/gen_tables.py <out>/gen
-sh tools/gcc_survey.sh <decomp> <out>/survey <out>/gen       # そのまま
-# u64/s64 を aligned(4) にしたコピーで再実行すると 3.3 の 2 行目になる
+sh tools/gcc_survey.sh <decomp> <out>/survey <out>/gen       # as is
+# re-running on a copy with u64/s64 aligned(4) gives the second row of 3.3
 ```
