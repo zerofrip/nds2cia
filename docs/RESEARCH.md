@@ -322,6 +322,39 @@ For 60 frames per second a frame would have to be drawn in under 16.7 ms; the 2D
 composition (about 3 to 5 ms per screen) are the largest parts left. Moving the 2D to the GPU is the next candidate.
 This is a plan, not measured.
 
+## 11. 3DS port, stage 5: past the title screen? Two bugs found, the menu not reached yet (2026-12-21)
+
+Goal: play Super Mario 64 DS beyond the title screen on the New 3DS. Two runtime bugs were found and fixed
+(Nds Game Studio fork, `3ds` branch); the main menu has not been reached yet.
+
+**The game stopped at the title screen (sound).** A watchdog added to the launcher thread logs, when the game's frame
+counter stops for 3 seconds, where the game thread is. It was in game code, with no OS call and the GPU idle. The loop
+was the sound library waiting for the reply to a command list. The game sends its sound commands to the ARM7 in lists
+(at most 8 waiting); the runtime processes each list and counts it in the game's shared sound work, which the game
+polls. The game's first command (number 25, the address of the shared work) was mapped to the wrong runtime command, so
+the runtime never learned that address and never answered; at the stop 8 lists were waiting and none had been
+answered. Three commands in the log (`--snd-log`) give the numbering from 21 up: 21 with the arguments of
+OUTPUT_SELECTOR, 22 with those of LOCK_CHANNEL, 25 with the shared work's address, each 4 below today's numbers. The +3
+for numbers 3 to 20 is the mapping that already existed for older games. A new patch value `nds_snd_launch_ids` (this
+game only) adds the +4 from 21 up. After the fix: no warning, no watchdog line, runs of about 2 to 3 minutes without a
+stop.
+
+**The console's keys did not reach the game.** Keys and stylus go from the launcher thread through a queue to the
+runtime's input thread, which ran on core 0 at the game thread's priority. With keys injected live, the key register
+read by the game never changed; with the runtime's own `--keys` script (run on the game thread) it did. The assumed
+cause, not measured: the 3DS kernel does not share a core between threads of equal priority, so the input thread did
+not run while the game thread was busy. The input thread now runs one priority level above the game (it only waits for
+packets). After that, live touches changed screens and a live START was logged at the key register.
+
+**Where it is now.** The European version opens with a black "TOUCH TO START" screen, then a title with the logo on
+the top screen; a touch there shows a white screen with Mario's face on the bottom screen. START is read by the game
+(logged at the key register) but changes nothing there; A and a touch start sound sequences. The way from that
+screen to the file select is not known yet.
+
+Also fixed: the exit key combination hung the console twice. With the game thread lowered to the lowest priority
+before the exit (and the GPU work ended before the display is closed), the console returned to the Homebrew Launcher.
+The PC build likely had the same sound stop; it had only been run without input. Not checked.
+
 ## Appendix: how to reproduce
 
 ```sh
