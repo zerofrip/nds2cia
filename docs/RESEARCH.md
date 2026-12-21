@@ -300,9 +300,11 @@ colour is 8 on the GPU and 7 in software, which truncates it. Not drawn by the G
 polygons and shadow polygons (the software path does not draw shadows either). A translucent polygon over a clear colour
 of alpha 0 blends with that colour on the GPU, but not in software.
 
-A drawn frame now takes about 31 ms, so frames are shown every third VBlank. The remaining time is the 2D lines
-(about 10 ms per screen) and the composition (about 3 to 4 ms per screen). Next steps: a margin under 33 ms for 30
-frames per second, then the 2D on the GPU or a cheaper composition. These are plans, not measured.
+A drawn frame now takes about 31 ms of render-thread time, yet frames are shown every third VBlank (20 per second),
+not every second one (33.4 ms). Why the second VBlank is missed has not been measured; the drawing starts at a VBlank of
+the game thread, and 31 ms leaves little room under 33.4 ms. The remaining time is the 2D lines (about 10 ms per
+screen) and the composition (about 3 to 4 ms per screen). Next steps: find what makes the frames miss the second VBlank,
+then the 2D on the GPU or a cheaper composition. These are plans, not measured.
 
 ## Appendix: how to reproduce
 
@@ -313,5 +315,6 @@ sh tools/gcc_survey.sh <decomp> <out>/survey <out>/gen       # as is
 # re-running on a copy with u64/s64 aligned(4) gives the second row of 3.3
 <venv with capstone 5.0.7>/bin/python tools/n2c_lift.py --ngs <nds-game-studio> \
     --recipe <nds-game-studio>/native/games/IREO.json.gz --rom <rom.nds> --out <local dir>   # section 7
-# --link and the ASMP recipe build the SM64DS 3dsx of section 9 (the fork's 3ds branch checked out)
+# --link and the ASMP recipe build the SM64DS 3dsx of sections 9 and 10 (the fork's 3ds branch checked out;
+# devkitARM with libctru, citro3d and picasso, as installed by devkitPro's 3ds-dev group)
 ```
