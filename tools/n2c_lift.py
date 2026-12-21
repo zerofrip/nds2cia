@@ -23,9 +23,10 @@ from pathlib import Path
 
 DKA = Path("/opt/devkitpro/devkitARM/bin")
 ARCH = ["-march=armv6k", "-mtune=mpcore", "-mfloat-abi=hard", "-mtp=soft", "-D__3DS__"]
-RUNTIME_FLAGS = ARCH + ["-std=gnu11", "-O2", "-Wall", "-Wno-unused", "-fno-builtin", "-fno-strict-aliasing"]
+RUNTIME_FLAGS = ARCH + ["-I/opt/devkitpro/libctru/include", "-std=gnu11", "-O2", "-Wall", "-Wno-unused", "-fno-builtin", "-fno-strict-aliasing"]
 LIFT_FLAGS = ARCH + ["-std=gnu89", "-O1", "-w", "-fwrapv", "-fno-strict-aliasing", "-fno-builtin"]
-OS_ONLY = {"os_win32.c", "os_posix.c", "audio_coreaudio.c"}  # the OS layer: a 3DS version is written separately
+OS_ONLY = {"os_win32.c", "os_posix.c", "audio_coreaudio.c"}  # the PC/Mac OS layers
+OS_3DS = "os_3ds.c"  # the 3DS OS layer: compiled, but it replaces nothing of the game (its main is not the game's)
 
 
 def run(cmd):
@@ -39,6 +40,7 @@ def main():
     ap.add_argument("--rom", required=True)
     ap.add_argument("--out", required=True)
     ap.add_argument("-j", type=int, default=8)
+    ap.add_argument("--link", action="store_true", help="also link a 3dsx (needs os_3ds.c on the fork's 3ds branch)")
     a = ap.parse_args()
     ngs = Path(a.ngs).resolve()
     sys.path.insert(0, str(ngs / "native" / "tools"))
@@ -57,7 +59,7 @@ def main():
     branch = run(["git", "-C", ngs, "rev-parse", "--abbrev-ref", "HEAD"]).stdout.strip()
     if branch != "3ds":
         print("note: nds-game-studio is on %r; the 3DS runtime changes are on the 3ds branch" % branch)
-    rt_srcs = sorted(p for p in rt.glob("*.c") if p.name not in OS_ONLY)
+    rt_srcs = sorted(p for p in rt.glob("*.c") if p.name not in OS_ONLY and (a.link or p.name != OS_3DS))
     def cc_rt(src):
         obj = out / "obj" / ("rt_" + src.stem + ".o")
         p = run([gcc, *RUNTIME_FLAGS, "-I", rt, "-c", src, "-o", obj])
@@ -68,12 +70,15 @@ def main():
         if rc:
             print(err[:3000])
             sys.exit("runtime: %s does not compile" % name)
-    rt_defs = set()
-    for _, obj, _, _ in res:
+    rt_defs, rt_all = set(), set()
+    for name, obj, _, _ in res:
         for line in run([DKA / "arm-none-eabi-nm", "--defined-only", "-g", obj]).stdout.splitlines():
             f = line.split()
             if len(f) == 3 and f[1] in "TDBR":
-                rt_defs.add(f[2])
+                rt_all.add(f[2])
+                if name != OS_3DS:
+                    rt_defs.add(f[2])
+    rt_objs = [obj for _, obj, _, _ in res]
     print("runtime: %d files compiled, %d definitions" % (len(res), len(rt_defs)), flush=True)
 
     # 2. the game from the recipe and the ROM, with the per-game patches (as native_build.py)
@@ -205,7 +210,80 @@ def main():
     text = sum(int(line.split()[0]) for _, obj, rc, _ in res if not rc
                for line in run([DKA / "arm-none-eabi-size", obj]).stdout.splitlines()[1:])
     print("compile: %d/%d parts OK in %.0f s, .text of the translated code %d bytes" % (len(res) - len(bad), len(res), time.time() - t0, text))
-    sys.exit(1 if bad else 0)
+    if bad:
+        sys.exit(1)
+    if a.link:
+        link(a, nb, game, patches, names, lifter, plan, multi, rt_objs, rt_all, [obj for _, obj, _, _ in res], out)
+
+
+def link(a, nb, game, patches, names, lifter, plan, multi, rt_objs, rt_all, lobjs, out):
+    """Steps 4-6 of native_build.py for the 3DS: call tables, data addresses, link with libctru, 3dsx."""
+    gcc = DKA / "arm-none-eabi-gcc"
+    defined = set(rt_all)
+    for obj in lobjs:
+        for line in run([DKA / "arm-none-eabi-nm", "--defined-only", "-g", obj]).stdout.splitlines():
+            f = line.split()
+            if len(f) == 3:
+                defined.add(f[2])
+    ov_entries = list(plan[3].items()) if multi else []
+    stubs = [(int(k, 16), v) for k, v in patches.get("stubs", {}).items()]
+    table = sorted((addr, n) for addr, n in list(names.items()) + ov_entries + stubs + list(lifter.new_subs.items())
+                   if n in defined or n in lifter.new_subs.values())
+    gen = ["typedef unsigned int u32;"]
+    gen += ["extern char %s[];" % n for _, n in table]
+    gen.append("const struct { u32 arm; void *x86; } nds_fn_table[] = {")
+    gen += ["  {0x%08x, %s}," % (addr, n) for addr, n in table]
+    gen.append("}; const unsigned nds_fn_count = %d;" % len(table))
+    gen.append("extern char %s[]; void *const nds_entry_fn = %s;" % (names[game.entry], names[game.entry]))
+    gen.append("const u32 nds_build_info_offset = 0x%x;" % game.build_info)
+    gen.append("const int nds_has_c = 0;")
+    gen += ["const u32 %s = %s;" % (name, patches.get("values", {}).get(name, "0")) for name in nb.PATCH_VALUES]
+    open_screen = patches.get("functions", {}).get("nds_open_screen")
+    if open_screen:
+        gen.append("extern char %s%s[]; void *const nds_open_screen = %s%s;" % (nb.HOST_PREFIX, open_screen, nb.HOST_PREFIX, open_screen))
+    else:
+        gen.append("void *const nds_open_screen = 0;")
+    rt_names = sorted(n for n in rt_all - {"main"} if re.fullmatch(r"[A-Za-z_]\w*", n))
+    gen += ["extern char %s[];" % n for n in rt_names]
+    gen.append("const struct { const char *name; void *p; } nds_runtime_syms[] = {")
+    gen += ['  {"%s", %s},' % (n, n) for n in rt_names]
+    gen.append("}; const unsigned nds_runtime_sym_count = %d;" % len(rt_names))
+    gen.append('const char nds_runtime_version[] = "3ds";')
+    data = [(n, addr) for n, addr in sorted(game.data.items()) if n not in rt_all and re.fullmatch(r"[A-Za-z_]\w*", n)]
+    gen += ["const unsigned nds_addr_%s = 0x%08xu;" % (n, addr) for n, addr in data]
+    gen_path = out / "lift" / "tables.c"
+    gen_path.write_text("\n".join(gen) + "\n")
+    gobj = out / "obj" / "tables.o"
+    p = run([gcc, *ARCH, "-c", "-w", "-std=gnu89", gen_path, "-o", gobj])
+    if p.returncode:
+        sys.exit("tables.c: " + p.stderr[:3000])
+    elf = out / (game.code + ".elf")
+    libs = ["-L/opt/devkitpro/libctru/lib", "-lctru", "-lm"]
+    def ld(extra):
+        rsp = out / "link.rsp"
+        rsp.write_text("\n".join('"%s"' % o for o in rt_objs + lobjs + [gobj] + extra))
+        return run([gcc, "-specs=3dsx.specs", *ARCH, "-Wl,-Map," + str(out / (game.code + ".map")), "@" + str(rsp), *libs, "-o", elf])
+    p = ld([])
+    missing = sorted(set(re.findall(r"undefined reference to `([^']+)'", p.stderr)))
+    if missing:
+        stub = out / "lift" / "missing.c"
+        lines = ["void nds_missing(const char *);"]
+        lines += ['unsigned long long %s(void) { nds_missing("%s"); return 0; }' % (m, m) for m in missing]
+        stub.write_text("\n".join(lines) + "\n")
+        sobj = out / "obj" / "missing.o"
+        run([gcc, *ARCH, "-w", "-std=gnu89", "-O1", "-fno-builtin", "-c", stub, "-o", sobj])
+        print("symbols without a definition (stubs): %d %s" % (len(missing), " ".join(missing[:40])))
+        p = ld([sobj])
+    if p.returncode:
+        sys.exit("link: " + p.stderr[:5000])
+    tool = Path("/opt/devkitpro/tools/bin/3dsxtool")
+    x = out / (game.code + ".3dsx")
+    p = run([tool, elf, x])
+    if p.returncode:
+        sys.exit("3dsxtool: " + p.stdout + p.stderr)
+    print("linked: %s" % x)
+    for line in run([DKA / "arm-none-eabi-size", elf]).stdout.splitlines():
+        print("  " + line)
 
 
 if __name__ == "__main__":
