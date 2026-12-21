@@ -355,6 +355,32 @@ Also fixed: the exit key combination hung the console twice. With the game threa
 before the exit (and the GPU work ended before the display is closed), the console returned to the Homebrew Launcher.
 The PC build likely had the same sound stop; it had only been run without input. Not checked.
 
+## 12. 3DS port, stage 6: Super Mario 64 DS reaches gameplay (2026-12-21)
+
+The game now goes from the title to gameplay with Yoshi under control on the New 3DS, in runs of 3 to 4 minutes. The way
+through the menus, found by comparing captures with an emulator (NooDS) run of the same steps: touch the "TOUCH TO
+START" screen, then ADVENTURE at the bottom of the title screen, then a file. Two more runtime bugs were fixed (Nds Game
+Studio fork, `3ds` branch).
+
+**Labels upside down (GPU textures).** The bottom-screen buttons of the title and the file select are 3D polygons. On
+the GPU they showed the wrong label, upside down; software 3D drew them right. A dump of both pictures of the same frame
+matched in shape and position and differed only in the texture's vertical direction: the GPU takes the bottom row of a
+texture as t = 0, and the rows were uploaded top first. They are now uploaded bottom first; both pictures then matched.
+
+**Stop after starting a new game (nested interrupts).** The watchdog and samples of the game thread's call stack (from
+a temporary build with `-finstrument-functions`) showed one function (0x0205a358) at the top of the stack in every
+sample for 5 s. It reads a flag once and spins on the register while it is nonzero; the flag is cleared when a DMA
+transfer (DMA3) completes. At that point the runtime was inside an interrupt handler (`in_irq` = 1) with interrupts
+re-enabled by the game (cpsr 0x1f), and IF showed 0x240800 pending (DMA3, IPC, GX FIFO). The runtime never delivers an
+interrupt while a handler runs, so the flag stayed set. Delivering the pending interrupts at a hook on that function's
+entry, 8 times, still left the flag at 1 (the DMA3 bit came back after each delivery); delivering them until the flag
+was 0 cleared it. This is now the value `nds_irq_nest` (the flag's address, this game only) with that hook: one source
+per call of the handler, until the flag is 0, at most 4096 times.
+
+After both fixes the console showed the sky, the flyover, Mario leaving the pipe, the scene with Mario, Luigi and Wario,
+then Yoshi, who walked, turned and jumped (the map turned with him). No stop was logged in runs of 3 to 4 minutes.
+Peach's letter, which the emulator shows first, was not captured on the console. Not checked.
+
 ## Appendix: how to reproduce
 
 ```sh
