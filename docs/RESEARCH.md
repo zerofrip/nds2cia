@@ -269,7 +269,7 @@ presented (`gfxSwapBuffers`); ending the process with `svcExitProcess` left the 
 so exit goes through libctru's `exit()`. The DSP firmware file had been moved out of `/3ds/` on the SD card; a copy was
 put back.
 
-## 10. 3DS port, stage 4: where the drawing time goes, 3D on the GPU (2026-12-21)
+## 10. 3DS port, stage 4: where the drawing time goes, 3D on the GPU, 29 frames per second (2026-12-21)
 
 **Measurement.** `--profile N` (fork, `gfx.c`) logs the average time of each drawing stage. On the SM64DS title screen
 the render thread spent, per drawn frame: 3D 33 ms, 2D of the top screen 41 ms, 2D of the bottom screen 47 ms. The 2D
@@ -300,11 +300,27 @@ colour is 8 on the GPU and 7 in software, which truncates it. Not drawn by the G
 polygons and shadow polygons (the software path does not draw shadows either). A translucent polygon over a clear colour
 of alpha 0 blends with that colour on the GPU, but not in software.
 
-A drawn frame now takes about 31 ms of render-thread time, yet frames are shown every third VBlank (20 per second),
-not every second one (33.4 ms). Why the second VBlank is missed has not been measured; the drawing starts at a VBlank of
-the game thread, and 31 ms leaves little room under 33.4 ms. The remaining time is the 2D lines (about 10 ms per
-screen) and the composition (about 3 to 4 ms per screen). Next steps: find what makes the frames miss the second VBlank,
-then the 2D on the GPU or a cheaper composition. These are plans, not measured.
+A drawn frame then took about 31 ms of render-thread time, yet frames were shown every third VBlank (20 per second),
+not every second one (33.4 ms). Measured next (`--profile`):
+
+- The game itself runs at 59 frames per second; its pace was not the cause.
+- At each drawn frame the game thread first copies a snapshot of the 2D state (about 1 MB, VRAM included): 9 ms. The
+  drawing starts after the copy, so copy plus drawing exceeded two VBlanks.
+- The helper thread on core 1 (time-limited by the system, shared with sound) needed about 7.5 ms more than the render
+  thread for an equal half of the 2D work.
+
+Changes: the snapshot copies only the 16 KB VRAM pages a bank occupies (identical result: a differential test over
+400 random bank layouts, two mutants detected), and the threads take lines and rows by pieces of 8 as they come.
+
+| Stage | Before | After |
+|---|---|---|
+| Snapshot (game thread) | 9 ms | 1.4 ms |
+| Drawing (render thread) | about 31 ms | about 30 ms |
+| Frames shown per second | 20 | 29 (every second VBlank) |
+
+For 60 frames per second a frame would have to be drawn in under 16.7 ms; the 2D lines (about 9 ms per screen) and the
+composition (about 3 to 5 ms per screen) are the largest parts left. Moving the 2D to the GPU is the next candidate.
+This is a plan, not measured.
 
 ## Appendix: how to reproduce
 
