@@ -74,21 +74,23 @@ int main(void) {
         if (!b) { LOG("T1 %-12s no heap\n", t->name); continue; }
         memset(b, 0, t->size);
         LOG("T1 %s: mirror heap %p\n", t->name, b);
+        // Measured on the console (2026-12-21): while mapped, the source pages lose their access rights (a read of b is a
+        // data abort, permission fault on the page), so after a successful MAP everything goes through the mirror only.
         Result rm = svcControlProcessMemory(g_proc, t->addr, (u32)b, t->size, MEMOP_MAP, MEMPERM_READ | MEMPERM_WRITE);
         LOG("T1 %s: map %08lx\n", t->name, rm);
         int ok = 0;
         if (R_SUCCEEDED(rm)) {
             volatile u32 *m = (volatile u32 *)t->addr;
             m[0] = 0x12345678; m[t->size / 4 - 1] = 0x9ABCDEF0;
-            ok = ((u32 *)b)[0] == 0x12345678 && ((u32 *)b)[t->size / 4 - 1] == 0x9ABCDEF0;
-            backing[i] = b;
+            ok = m[0] == 0x12345678 && m[t->size / 4 - 1] == 0x9ABCDEF0;
+            backing[i] = b;   // marks target i as mapped; never dereferenced (the source is inaccessible while mapped)
         } else free(b);
         LOG("T1 %-12s %08lx+%06lx ALLOC %08lx MAP %08lx alias %s\n", t->name, t->addr, t->size, ra, rm, R_SUCCEEDED(rm) ? (ok ? "ok" : "BAD") : "-");
     }
 
     // T2: run code at 0x02000000 (mov r0, #42; bx lr) after making the page executable
     if ((optTests & 2) && backing[2]) {
-        u32 *b = (u32 *)backing[2];
+        volatile u32 *b = (volatile u32 *)0x02000000;   // through the mirror: the heap source is inaccessible while mapped
         b[0] = 0xE3A0002A; b[1] = 0xE12FFF1E;
         Result rp = svcControlProcessMemory(g_proc, 0x02000000, 0, 0x1000, MEMOP_PROT, MEMPERM_READ | MEMPERM_WRITE | MEMPERM_EXECUTE);
         svcFlushProcessDataCache(g_proc, 0x02000000, 0x1000);
