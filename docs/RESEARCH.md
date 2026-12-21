@@ -261,15 +261,48 @@ that the regular heap gets the rest (94 MB of 124 MB application memory).
 
 The game swaps 3D frames at about 47 per second while only 6 to 7.5 frames per second are shown, which points at
 drawing as the bottleneck: `nitro-pc` draws 2D and 3D in software on its render thread. How close the game logic itself
-is to real time has not been measured separately. The next step is drawing the 3D polygons with the PICA200
-GPU (citro3d): `gx3d.c` already builds per-frame lists of transformed polygons and decoded textures, which map onto GPU
-triangles. 2D could follow the same way. These are plans, not measured.
+is to real time has not been measured separately. Section 10 measures the drawing stages and moves the 3D to the GPU.
 
 Problems found and fixed on the console: the call table did not fit in the default heap; exit crashed in
 `hidScanInput` because libctru closed HID while the launcher thread still ran; the single-buffered screens were never
 presented (`gfxSwapBuffers`); ending the process with `svcExitProcess` left the Homebrew Launcher's netloader unusable,
 so exit goes through libctru's `exit()`. The DSP firmware file had been moved out of `/3ds/` on the SD card; a copy was
 put back.
+
+## 10. 3DS port, stage 4: where the drawing time goes, 3D on the GPU (2026-12-21)
+
+**Measurement.** `--profile N` (fork, `gfx.c`) logs the average time of each drawing stage. On the SM64DS title screen
+the render thread spent, per drawn frame: 3D 33 ms, 2D of the top screen 41 ms, 2D of the bottom screen 47 ms. The 2D
+lines, drawn by one thread, were the larger part (36 and 42 ms), not the 3D.
+
+**Changes (fork, branch `3ds`).**
+- 2D lines are drawn in bands over the helper threads, like the 3D and the composition already were.
+- The mixing loop walks the shown backgrounds sorted once per line by priority, instead of trying four priorities ×
+  four backgrounds per pixel; text backgrounds are read a tile (8 pixels) at a time. These run on every platform. A
+  differential test (old versus new `render_engine` on 300 random snapshots, both engines) gives identical pixels, and
+  three deliberate mutants are detected.
+- 3D on the PICA200 through citro3d (`gx3d_pica.c`, 3DS only): the clipped polygons of `gx3d.c` become GPU triangles
+  in a 256 × 192 target. Toon and highlight are applied per vertex; modulate and decal use the texture combiner; the
+  picture is read back for the existing 2D composition. The GPU draws while the CPU draws the top screen's 2D lines.
+  `--gpu 0` keeps the software path; `--gpu-check N` draws both and logs the difference.
+- `n2c_lift.py --link` assembles the vertex shader with `picasso` and links `citro3d`.
+
+**Result (New 3DS, SM64DS title, measured).**
+
+| Stage | Before | After |
+|---|---|---|
+| 3D (render thread) | 33 ms | 2.6 ms (GPU drawing overlaps the 2D) |
+| 2D lines, top / bottom screen | 36 / 42 ms | about 10 / 10 ms |
+| Frames shown per second | 7.5 | 20 |
+
+`--gpu-check`: the GPU picture differs from the software one by about 1 per colour channel on average. The background
+colour is 8 on the GPU and 7 in software, which truncates it. Not drawn by the GPU yet: edge marking, wireframe
+polygons and shadow polygons (the software path does not draw shadows either). A translucent polygon over a clear colour
+of alpha 0 blends with that colour on the GPU, but not in software.
+
+A drawn frame now takes about 31 ms, so frames are shown every third VBlank. The remaining time is the 2D lines
+(about 10 ms per screen) and the composition (about 3 to 4 ms per screen). Next steps: a margin under 33 ms for 30
+frames per second, then the 2D on the GPU or a cheaper composition. These are plans, not measured.
 
 ## Appendix: how to reproduce
 
