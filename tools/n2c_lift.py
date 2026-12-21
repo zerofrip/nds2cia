@@ -27,6 +27,8 @@ RUNTIME_FLAGS = ARCH + ["-I/opt/devkitpro/libctru/include", "-std=gnu11", "-O2",
 LIFT_FLAGS = ARCH + ["-std=gnu89", "-O1", "-w", "-fwrapv", "-fno-strict-aliasing", "-fno-builtin"]
 OS_ONLY = {"os_win32.c", "os_posix.c", "audio_coreaudio.c"}  # the PC/Mac OS layers
 OS_3DS = "os_3ds.c"  # the 3DS OS layer: compiled, but it replaces nothing of the game (its main is not the game's)
+LINK_ONLY = {OS_3DS, "gx3d_pica.c"}  # 3DS-only runtime files (OS layer, GPU drawing): compiled with --link only
+SHADER = "gx3d_pica.v.pica"  # the vertex shader of gx3d_pica.c, assembled by picasso into nds_pica_shader
 
 
 def run(cmd):
@@ -61,7 +63,7 @@ def main():
         print("note: nds-game-studio is on %r; the 3DS runtime changes are on the 3ds branch" % branch)
     if a.link and not (rt / OS_3DS).exists():
         sys.exit("--link needs %s (the 3ds branch of the zerofrip/nds-game-studio fork)" % OS_3DS)
-    rt_srcs = sorted(p for p in rt.glob("*.c") if p.name not in OS_ONLY and (a.link or p.name != OS_3DS))
+    rt_srcs = sorted(p for p in rt.glob("*.c") if p.name not in OS_ONLY and (a.link or p.name not in LINK_ONLY))
     def cc_rt(src):
         obj = out / "obj" / ("rt_" + src.stem + ".o")
         p = run([gcc, *RUNTIME_FLAGS, "-I", rt, "-c", src, "-o", obj])
@@ -78,9 +80,11 @@ def main():
             f = line.split()
             if len(f) == 3 and f[1] in "TDBR":
                 rt_all.add(f[2])
-                if name != OS_3DS:
+                if name not in LINK_ONLY:
                     rt_defs.add(f[2])
     rt_objs = [obj for _, obj, _, _ in res]
+    if a.link and (rt / SHADER).exists():
+        rt_objs.append(shader_obj(gcc, rt / SHADER, out))
     print("runtime: %d files compiled, %d definitions" % (len(res), len(rt_defs)), flush=True)
 
     # 2. the game from the recipe and the ROM, with the per-game patches (as native_build.py)
@@ -218,6 +222,24 @@ def main():
         link(a, nb, game, patches, names, lifter, plan, multi, rt_objs, rt_all, [obj for _, obj, _, _ in res], out)
 
 
+def shader_obj(gcc, src, out):
+    """The vertex shader assembled by picasso, as the words of nds_pica_shader (gx3d_pica.c)."""
+    shbin = out / "obj" / "pica.shbin"
+    p = run(["/opt/devkitpro/tools/bin/picasso", "-o", shbin, src])
+    if p.returncode:
+        sys.exit("picasso: " + p.stdout + p.stderr)
+    data = shbin.read_bytes()
+    data += bytes(-len(data) % 4)
+    words = ", ".join("0x%08xu" % int.from_bytes(data[i:i + 4], "little") for i in range(0, len(data), 4))
+    c = out / "lift" / "pica_shader.c"
+    c.write_text("unsigned int nds_pica_shader[] = {%s};\nconst unsigned int nds_pica_shader_size = %d;\n" % (words, len(data)))
+    obj = out / "obj" / "pica_shader.o"
+    p = run([gcc, *ARCH, "-c", c, "-o", obj])
+    if p.returncode:
+        sys.exit("pica_shader.c: " + p.stderr[:2000])
+    return obj
+
+
 def link(a, nb, game, patches, names, lifter, plan, multi, rt_objs, rt_all, lobjs, out):
     """Steps 4-6 of native_build.py for the 3DS: call tables, data addresses, link with libctru, 3dsx."""
     gcc = DKA / "arm-none-eabi-gcc"
@@ -260,7 +282,7 @@ def link(a, nb, game, patches, names, lifter, plan, multi, rt_objs, rt_all, lobj
     if p.returncode:
         sys.exit("tables.c: " + p.stderr[:3000])
     elf = out / (game.code + ".elf")
-    libs = ["-L/opt/devkitpro/libctru/lib", "-lctru", "-lm"]
+    libs = ["-L/opt/devkitpro/libctru/lib", "-lcitro3d", "-lctru", "-lm"]
     def ld(extra):
         rsp = out / "link.rsp"
         rsp.write_text("\n".join('"%s"' % o for o in rt_objs + lobjs + [gobj] + extra))
