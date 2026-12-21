@@ -169,6 +169,39 @@ Findings:
   capture, and per-line effects are not implemented. Thread switching is cooperative.
 - There is no recipe for Solatorobo or DQ9.
 
+## 7. 3DS port, stage 1: does the translated code compile for the ARM11? (2026-12-21)
+
+`tools/n2c_lift.py` runs the recipe path of Nds Game Studio's `native_build.py` (no decompiled C) and compiles the result
+with devkitARM (`-march=armv6k -mtune=mpcore -mfloat-abi=hard`, `-O1` as on the PC). Memory uses the "window" model of the
+macOS build (DS address = `nds_mem` + address; `arm2c.py` selects it on any host other than 32-bit Windows). With the
+mirrors of section 4, `nds_mem` might be 0 at run time; this is not tested, and only the 0x02000000 and 0x04000000 mirrors
+are verified. Game
+functions get the `ds_` prefix so they do not clash with newlib. Mod hooks are off (their entry stubs are per architecture).
+
+Runtime (`nitro-pc`, common files): 12 of 13 files compile unchanged with devkitARM. `context.c` (green threads: saving and
+loading host registers in assembly) has variants for i386, x86_64 and arm64 only; it needs an ARM32 variant. Until then the
+tool reads the names `context.c` defines (`OS_SaveContext`, `OS_LoadContext` and others) from its source, so the game's own
+versions are replaced by the runtime's as in `native_build.py` and are not translated. The OS layer
+(`os_win32.c`/`os_posix.c`) needs a 3DS version (`os.h`, about 130 lines of interface).
+
+Pokémon Black 2 (`IREO`, local ROM):
+
+| Step | Result |
+|---|---|
+| Translation | 41,453 functions in 101 s, 31 unhandled instructions, 69 MB of C |
+| Compilation (8 parts, 8 jobs) | 7 of 8 parts compile in 79 s; their `.text` is 22.7 MB |
+| The failing part | One function of overlay 337 decodes as `ldmdb pc!, {...}` (write-back to `pc`, probably data decoded as code). The translator writes the new base back to the constant `pc` value (`0x2181044u = ...`), which is not valid C. The error is in the generated C, not specific to the 3DS; why the Windows build does not hit it has not been checked |
+
+Notes:
+
+- Code size: about 26 MB of `.text` for the whole game at `-O1` is an estimate extrapolated from the 7 compiled parts
+  (22.7 MB measured). It is expected to fit in the New 3DS application memory, but nothing is linked or loaded yet.
+  A 3DS executable loads at 0x00100000, so 26 MB of code plus runtime data ends close to the DS addresses
+  0x01FF8000 (ITCM) and 0x02000000 (main RAM): whether the program and the DS mirrors can share the address space is
+  unverified. Load time and instruction-cache pressure are open questions.
+- Next steps: work around or fix the `ldm` case, write the ARM32 `context.c` variant (it provides the runtime's
+  `OS_SaveContext`/`OS_LoadContext` that replace the game's) and a 3DS OS layer, link, and start the game on the console.
+
 ## Appendix: how to reproduce
 
 ```sh
@@ -176,4 +209,6 @@ python3 tools/ndsinfo.py <rom.nds>
 python3 <decomp>/tools/gen_tables.py <out>/gen
 sh tools/gcc_survey.sh <decomp> <out>/survey <out>/gen       # as is
 # re-running on a copy with u64/s64 aligned(4) gives the second row of 3.3
+<venv with capstone 5.0.7>/bin/python tools/n2c_lift.py --ngs <nds-game-studio> \
+    --recipe <nds-game-studio>/native/games/IREO.json.gz --rom <rom.nds> --out <local dir>   # section 7
 ```

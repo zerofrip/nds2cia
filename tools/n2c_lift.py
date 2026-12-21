@@ -1,0 +1,214 @@
+#!/usr/bin/env python3
+"""Translate a DS game to C with Nds Game Studio's arm2c.py and compile the result for the 3DS with devkitARM.
+
+  python3 tools/n2c_lift.py --ngs <nds-game-studio> --recipe <ngs>/native/games/<code>.json.gz --rom <rom> --out <dir>
+
+Stage 1 of the 3DS port (docs/RESEARCH.md section 5): does the translated C compile for the ARM11? Uses the recipe path of
+native_build.py (no decompiled C), the "window" memory model of its macOS build (DS address = nds_mem + address, game
+functions renamed with the ds_ prefix so they do not clash with newlib) and the runtime's own definitions (nitro-pc,
+compiled here with devkitARM) to know which game functions the runtime replaces.
+
+Everything written to --out is derived from the ROM: keep it local, never commit or send it.
+The lifting logic follows native_build.py (Nds Game Studio, MIT license, native/RUNTIME-LICENSE.txt).
+"""
+import argparse
+import re
+import subprocess
+import sys
+import time
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+DKA = Path("/opt/devkitpro/devkitARM/bin")
+ARCH = ["-march=armv6k", "-mtune=mpcore", "-mfloat-abi=hard", "-mtp=soft", "-D__3DS__"]
+RUNTIME_FLAGS = ARCH + ["-std=gnu11", "-O2", "-Wall", "-Wno-unused", "-fno-builtin", "-fno-strict-aliasing"]
+LIFT_FLAGS = ARCH + ["-std=gnu89", "-O1", "-w", "-fwrapv", "-fno-strict-aliasing", "-fno-builtin"]
+OS_ONLY = {"os_win32.c", "os_posix.c", "audio_coreaudio.c"}  # the OS layer: a 3DS version is written separately
+# context.c (green threads) has no ARM32 assembly yet, so it cannot be compiled; its definitions (OS_SaveContext,
+# OS_LoadContext, ...) are read from its source so the game's versions are still replaced, as native_build.py does.
+# Compile it with the rest once the ARM32 variant exists.
+NOT_YET = {"context.c"}
+
+
+def run(cmd):
+    return subprocess.run([str(c) for c in cmd], capture_output=True, text=True, errors="replace")
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--ngs", required=True, help="nds-game-studio checkout")
+    ap.add_argument("--recipe", required=True)
+    ap.add_argument("--rom", required=True)
+    ap.add_argument("--out", required=True)
+    ap.add_argument("-j", type=int, default=8)
+    a = ap.parse_args()
+    ngs = Path(a.ngs).resolve()
+    sys.path.insert(0, str(ngs / "native" / "tools"))
+    import arm2c
+    import recipe
+    import native_build as nb
+
+    out = Path(a.out)
+    (out / "obj").mkdir(parents=True, exist_ok=True)
+    (out / "lift").mkdir(exist_ok=True)
+    gcc = DKA / "arm-none-eabi-gcc"
+
+    # 1. runtime (common files) with devkitARM: what it defines replaces the game
+    rt = ngs / "native" / "nitro-pc"
+    rt_srcs = sorted(p for p in rt.glob("*.c") if p.name not in OS_ONLY | NOT_YET)
+    def cc_rt(src):
+        obj = out / "obj" / ("rt_" + src.stem + ".o")
+        p = run([gcc, *RUNTIME_FLAGS, "-I", rt, "-c", src, "-o", obj])
+        return src.name, obj, p.returncode, p.stderr
+    with ThreadPoolExecutor(a.j) as e:
+        res = list(e.map(cc_rt, rt_srcs))
+    for name, _, rc, err in res:
+        if rc:
+            print(err[:3000])
+            sys.exit("runtime: %s does not compile" % name)
+    rt_defs = set()
+    for _, obj, _, _ in res:
+        for line in run([DKA / "arm-none-eabi-nm", "--defined-only", "-g", obj]).stdout.splitlines():
+            f = line.split()
+            if len(f) == 3 and f[1] in "TDBR":
+                rt_defs.add(f[2])
+    for name in NOT_YET:
+        text = (rt / name).read_text(errors="replace")
+        rt_defs |= set(re.findall(r"\bFUNC\((\w+)\)", text))
+        rt_defs |= set(re.findall(r"^(?!static\b)[A-Za-z_][\w \t*]*?\b(\w+)\([^;{]*\)\s*\{", text, re.M))
+    print("runtime: %d files compiled, %d definitions (with %s read from source)" % (len(res), len(rt_defs), ", ".join(sorted(NOT_YET))), flush=True)
+
+    # 2. the game from the recipe and the ROM, with the per-game patches (as native_build.py)
+    game = recipe.RecipeGame(a.recipe, a.rom)
+    patches = nb.game_patches(game.code)
+    if "stack_args" in patches:
+        arm2c.set_stack_args(int(patches["stack_args"]))
+    for addr, name in patches.get("names", {}).items():
+        addr = int(addr, 16)
+        game.functions[addr] = (name, *game.functions[addr][1:])
+    game.data.update({name: int(addr, 16) for name, addr in patches.get("data", {}).items()})
+    if not patches.get("overlays"):
+        game.overlays = []
+    multi = patches.get("overlays") == "multi"
+    if multi:
+        game.functions = {addr: game.functions[addr] for addr in game.main_addrs}
+    for lo, hi in patches.get("shared_regs", []):
+        lo, hi = int(lo, 16), int(hi, 16)
+        for at in range(lo, hi, 4):
+            raw = game.memory(at, 4)
+            v = int.from_bytes(raw, "little") if raw and len(raw) == 4 else 0
+            if lo <= v < hi and not v & 3 and v not in game.functions:
+                game.functions[v] = ("func_%08x" % v, 0, False)
+    for at, size in patches.get("entries", {}).items():
+        at, size = int(at, 16), int(size, 16)
+        for f, (name, fsize, thumb) in list(game.functions.items()):
+            if f < at < f + fsize:
+                game.functions[f] = (name, at - f, thumb)
+        game.functions[at] = ("func_%08x" % at, size, False)
+        game.main_addrs.add(at)
+    for at, size in patches.get("merge", {}).items():
+        at, size = int(at, 16), int(size, 16)
+        for f in [f for f in game.functions if at < f < at + size]:
+            del game.functions[f]
+            game.main_addrs.discard(f)
+        name, _, thumb = game.functions[at]
+        game.functions[at] = (name, size, thumb)
+
+    # 3. translate everything the runtime does not replace (no decompiled C on this path)
+    by_addr = sorted(game.functions)
+    names = {addr: game.functions[addr][0] for addr in by_addr}
+    names = {addr: n if n in rt_defs else nb.HOST_PREFIX + n for addr, n in names.items()}
+    to_lift = [f for f in by_addr if names[f] not in rt_defs]
+    symbols = dict(names)
+    code_ptr = {frm for frm, (kind, to) in game.relocs.items() if kind == "load" and (to & ~1) in symbols}
+    lifter = arm2c.Lifter(game.memory, symbols, None, code_ptr)
+    lifter.debug_pc = False
+    lifter.hook_all = False  # mod hooks need per-architecture entry stubs (HOOK_ENTRY); not ported yet
+    lifter.insn_hooks = {}
+    lifter.sizes = {addr: game.functions[addr][1] for addr in by_addr}
+    lifter.hooks = {int(k, 16): v for k, v in patches.get("hooks", {}).items()}
+    lifter.exit_hooks = {int(k, 16): v for k, v in patches.get("exit_hooks", {}).items()}
+    lifter.gates = {int(k, 16): v for k, v in patches.get("gates", {}).items() if ":" not in k}
+    lifter.ov_gates = {}
+    for key, fn in patches.get("gates", {}).items():
+        if ":" in key:
+            ov, addr = key.split(":")
+            lifter.ov_gates.setdefault(int(ov[2:]), {})[int(addr, 16)] = fn
+    if "eh_end_catch" in patches:
+        lifter.eh_end_catch = int(patches["eh_end_catch"], 16)
+    lifter.shared_ranges = [(int(lo, 16), int(hi, 16)) for lo, hi in patches.get("shared_regs", [])]
+    lifter.arm_stack = bool(patches.get("arm_stack")) and lifter.eh_end_catch is None
+    lifter.armcc_thumb = bool(patches.get("armcc_thumb"))
+    lifter.mwcc_thumb_switch = bool(patches.get("mwcc_thumb_switch"))
+    t0 = time.time()
+    plan = nb.overlay_plan(game) if multi else None
+    if multi:
+        bodies, done = nb.lift_multi(lifter, game, names, to_lift, plan)
+    else:
+        for _ in range(4):
+            before = len(lifter.flag_funcs) + len(lifter.gosub_funcs)
+            lifter.unhandled = []
+            done = set()
+            queue = [(f, names[f], game.functions[f][2]) for f in to_lift]
+            bodies = []
+            while queue:
+                addr, name, thumb = queue.pop()
+                if addr in done:
+                    continue
+                done.add(addr)
+                bodies.append(lifter.lift(name, addr, thumb))
+                for sub_addr, sub_name in list(lifter.new_subs.items()):
+                    if sub_addr not in done:
+                        queue.append((sub_addr, sub_name, thumb))
+            if len(lifter.flag_funcs) + len(lifter.gosub_funcs) == before:
+                break
+    protos = {n for n in set(re.findall(r"CALL[FX]\((\w+)\)", "\n".join(bodies))) if not n.startswith("nds_")}
+    head = ("#define NDS_EH 1\n" if lifter.eh_end_catch is not None else "") + arm2c.PRELUDE
+    if lifter.arm_stack:
+        head += arm2c.ARM_STACK_PRELUDE
+    if lifter.shared_ranges:
+        head += arm2c.xr_shared_macro(lifter.shared_ranges) + arm2c.XR_PRELUDE
+    head += "\n".join("extern u64 %s();" % p for p in sorted(protos)) + "\n\n"
+    tail = "\n" + lifter.hook_table() + (nb.ovsel_code(game, plan, set(patches.get("overlay_fallback", []))) if multi else "")
+    print("game %s: %d functions translated in %.0f s, %d unhandled instructions, %d bytes of C"
+          % (game.code, len(done), time.time() - t0, len(lifter.unhandled), sum(map(len, bodies))), flush=True)
+    (out / "unhandled.txt").write_text("\n".join(lifter.unhandled))
+
+    # 4. compile in parts (shared flag variables defined in part 0 only, as with "lift_parts")
+    parts = max(1, a.j)
+    size = sum(len(b) for b in bodies) // parts + 1
+    chunks, cur, cur_len = [], [], 0
+    for b in bodies:
+        cur.append(b)
+        cur_len += len(b)
+        if cur_len >= size and len(chunks) < parts - 1:
+            chunks.append(cur)
+            cur, cur_len = [], 0
+    chunks.append(cur)
+    flags_def = "static u32 F_N, F_Z, F_C, F_V;"
+    paths = []
+    for k, chunk in enumerate(chunks):
+        h = head.replace(flags_def, "u32 F_N, F_Z, F_C, F_V;" if k == 0 else "extern u32 F_N, F_Z, F_C, F_V;", 1)
+        if k:
+            h = h.replace("u32 nds_xr[14], nds_xr_in;", "extern u32 nds_xr[14], nds_xr_in;", 1)
+        path = out / "lift" / ("lifted_%d.c" % k)
+        path.write_text(h + "\n".join(chunk) + (tail if k == len(chunks) - 1 else "\n"))
+        paths.append(path)
+    t0 = time.time()
+    def cc_lift(path):
+        obj = out / "obj" / (path.stem + ".o")
+        p = run([gcc, *LIFT_FLAGS, "-c", path, "-o", obj])
+        return path.name, obj, p.returncode, p.stderr
+    with ThreadPoolExecutor(a.j) as e:
+        res = list(e.map(cc_lift, paths))
+    bad = [r for r in res if r[2]]
+    for name, _, _, err in bad:
+        print("--- %s\n%s" % (name, err[:4000]))
+    text = sum(int(line.split()[0]) for _, obj, rc, _ in res if not rc
+               for line in run([DKA / "arm-none-eabi-size", obj]).stdout.splitlines()[1:])
+    print("compile: %d/%d parts OK in %.0f s, .text of the translated code %d bytes" % (len(res) - len(bad), len(res), time.time() - t0, text))
+    sys.exit(1 if bad else 0)
+
+
+if __name__ == "__main__":
+    main()
