@@ -202,6 +202,39 @@ Notes:
 - Next steps: work around or fix the `ldm` case, write the ARM32 `context.c` variant (it provides the runtime's
   `OS_SaveContext`/`OS_LoadContext` that replace the game's) and a 3DS OS layer, link, and start the game on the console.
 
+## 8. 3DS port, stage 2: ARM32 runtime, first target, memory budget (2026-12-21)
+
+**ARM32 context switch.** `port/nitro-pc.patch` adds a 32-bit ARM variant to `nitro-pc`'s `context.c` (AAPCS with VFP:
+r4-r11, d8-d15, sp and lr saved in the thread's slot; same structure as the arm64 variant). `tools/n2c_lift.py` copies
+`nitro-pc` (and the `sdk` headers it includes) from the Nds Game Studio checkout to its output folder, applies the patch
+there and compiles the copy; the checkout itself is not changed. `port/ngs-commit.txt` records the commit the patch was
+made for. With the patch, all 13 common runtime files compile with devkitARM, and the game's `OS_SaveContext`/
+`OS_LoadContext` are replaced by the runtime's again. The ARM32 code has not run yet (it runs once the game starts).
+
+**First target: Super Mario 64 DS (`ASMP`) instead of Black 2.** The runtime loads the whole ROM into memory
+(`os_file_load`). The Black 2 ROM is 512 MB, more than the 3DS has; it needs reads from the file on demand first. SM64DS
+is 16 MB and not DSi-enhanced:
+
+| Step | Result |
+|---|---|
+| Translation | 11,383 functions in 16 s, 1 unhandled instruction, 20 MB of C |
+| Compilation (8 parts) | all 8 compile in 22 s; `.text` of the translated code 8.1 MB |
+
+**Memory budget (measured from the compiled runtime objects).** The runtime is sized for a PC. Its static data alone
+(`.bss`) is about 51 MB: `gx3d.c` 30.7 MB (polygon lists for 8,192 polygons × 5), `gfx.c` 11.5 MB, `calltab.c` 8.5 MB,
+`present.c` 1 MB. At run time it also allocates a 40 MB texture arena (`gx3d.c`), four frame buffers of 2688 × 1152
+pixels (49 MB, `present.c`), 32 MB for the DS main memory area, 10 MB of VRAM, 32 MB for the empty GBA slot and a 16 MB
+main stack. A 3DS executable and its `.bss` are loaded from 0x00100000, so code plus `.bss` must end below 0x01FF0000
+(the start of the area the runtime reserves for the DS ITCM at 0x01FF8000) for the DS addresses to stay free, and the GBA slot area 0x08000000 is where the 3DS heap starts. A 3DS
+profile of the runtime is therefore needed: frame size 256 × 192, smaller polygon lists and texture arena, no GBA slot,
+smaller stacks. These sizes are a plan; none of them is measured on the console yet.
+
+**Next steps:** the 3DS profile above (as part of `port/nitro-pc.patch`), a 3DS OS layer (`os.h`: memory with the
+mirrors of section 4, files on the SD card, threads, events, time, sound through the DSP). The runtime talks to the PC
+launcher through shared memory (frames) and standard input (keys); the 3DS OS layer can play the launcher's part (copy
+the frames to the 3DS screens, send the 3DS buttons as input packets), so the runtime itself needs few changes. Then link,
+make a 3dsx and start SM64DS on the console.
+
 ## Appendix: how to reproduce
 
 ```sh

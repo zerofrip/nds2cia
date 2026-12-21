@@ -13,6 +13,7 @@ The lifting logic follows native_build.py (Nds Game Studio, MIT license, native/
 """
 import argparse
 import re
+import shutil
 import subprocess
 import sys
 import time
@@ -24,10 +25,7 @@ ARCH = ["-march=armv6k", "-mtune=mpcore", "-mfloat-abi=hard", "-mtp=soft", "-D__
 RUNTIME_FLAGS = ARCH + ["-std=gnu11", "-O2", "-Wall", "-Wno-unused", "-fno-builtin", "-fno-strict-aliasing"]
 LIFT_FLAGS = ARCH + ["-std=gnu89", "-O1", "-w", "-fwrapv", "-fno-strict-aliasing", "-fno-builtin"]
 OS_ONLY = {"os_win32.c", "os_posix.c", "audio_coreaudio.c"}  # the OS layer: a 3DS version is written separately
-# context.c (green threads) has no ARM32 assembly yet, so it cannot be compiled; its definitions (OS_SaveContext,
-# OS_LoadContext, ...) are read from its source so the game's versions are still replaced, as native_build.py does.
-# Compile it with the rest once the ARM32 variant exists.
-NOT_YET = {"context.c"}
+PORT = Path(__file__).resolve().parent.parent / "port"  # nitro-pc.patch: the 3DS changes to nitro-pc (ARM32 context switch, ...)
 
 
 def run(cmd):
@@ -54,8 +52,23 @@ def main():
     gcc = DKA / "arm-none-eabi-gcc"
 
     # 1. runtime (common files) with devkitARM: what it defines replaces the game
-    rt = ngs / "native" / "nitro-pc"
-    rt_srcs = sorted(p for p in rt.glob("*.c") if p.name not in OS_ONLY | NOT_YET)
+    # a copy of nitro-pc with port/nitro-pc.patch applied (the checkout itself is never changed)
+    rt = out / "native" / "nitro-pc"
+    src_native, out_native = (ngs / "native").resolve(), (out / "native").resolve()
+    if out_native == src_native or src_native in out_native.parents:
+        sys.exit("--out must not lie in the nds-game-studio checkout")
+    want = (PORT / "ngs-commit.txt").read_text().strip()
+    have = run(["git", "-C", ngs, "rev-parse", "HEAD"]).stdout.strip()
+    if have != want:
+        print("note: nds-game-studio is at %s, port/nitro-pc.patch was made for %s" % (have[:12], want[:12]))
+    for part in ("nitro-pc", "sdk"):  # mods.c includes ../sdk/nds_mod.h
+        if (out / "native" / part).exists():
+            shutil.rmtree(out / "native" / part)
+        shutil.copytree(ngs / "native" / part, out / "native" / part)
+    p = run(["patch", "-p1", "-s", "-d", rt, "-i", PORT / "nitro-pc.patch"])
+    if p.returncode:
+        sys.exit("port/nitro-pc.patch (made for %s) does not apply to %s:\n%s%s" % (want[:12], have[:12], p.stdout, p.stderr))
+    rt_srcs = sorted(p for p in rt.glob("*.c") if p.name not in OS_ONLY)
     def cc_rt(src):
         obj = out / "obj" / ("rt_" + src.stem + ".o")
         p = run([gcc, *RUNTIME_FLAGS, "-I", rt, "-c", src, "-o", obj])
@@ -72,11 +85,7 @@ def main():
             f = line.split()
             if len(f) == 3 and f[1] in "TDBR":
                 rt_defs.add(f[2])
-    for name in NOT_YET:
-        text = (rt / name).read_text(errors="replace")
-        rt_defs |= set(re.findall(r"\bFUNC\((\w+)\)", text))
-        rt_defs |= set(re.findall(r"^(?!static\b)[A-Za-z_][\w \t*]*?\b(\w+)\([^;{]*\)\s*\{", text, re.M))
-    print("runtime: %d files compiled, %d definitions (with %s read from source)" % (len(res), len(rt_defs), ", ".join(sorted(NOT_YET))), flush=True)
+    print("runtime: %d files compiled, %d definitions" % (len(res), len(rt_defs)), flush=True)
 
     # 2. the game from the recipe and the ROM, with the per-game patches (as native_build.py)
     game = recipe.RecipeGame(a.recipe, a.rom)
