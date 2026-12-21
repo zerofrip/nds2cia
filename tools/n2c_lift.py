@@ -59,6 +59,8 @@ def main():
     branch = run(["git", "-C", ngs, "rev-parse", "--abbrev-ref", "HEAD"]).stdout.strip()
     if branch != "3ds":
         print("note: nds-game-studio is on %r; the 3DS runtime changes are on the 3ds branch" % branch)
+    if a.link and not (rt / OS_3DS).exists():
+        sys.exit("--link needs %s (the 3ds branch of the zerofrip/nds-game-studio fork)" % OS_3DS)
     rt_srcs = sorted(p for p in rt.glob("*.c") if p.name not in OS_ONLY and (a.link or p.name != OS_3DS))
     def cc_rt(src):
         obj = out / "obj" / ("rt_" + src.stem + ".o")

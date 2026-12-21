@@ -208,8 +208,8 @@ Notes:
 saved in the thread's slot; same structure as the arm64 variant). The 3DS changes to the runtime are kept on the `3ds`
 branch of the owner's fork of Nds Game Studio (`zerofrip/nds-game-studio`); `tools/n2c_lift.py` compiles the runtime
 from that checkout. With this change, all 13 common runtime files compile with devkitARM, and the game's
-`OS_SaveContext`/`OS_LoadContext` are replaced by the runtime's again. The ARM32 code has not run yet (it runs once the
-game starts).
+`OS_SaveContext`/`OS_LoadContext` are replaced by the runtime's again. The ARM32 code ran on the console in stage 3
+(section 9).
 
 **First target: Super Mario 64 DS (`ASMP`) instead of Black 2.** The runtime loads the whole ROM into memory
 (`os_file_load`). The Black 2 ROM is 512 MB, more than the 3DS has; it needs reads from the file on demand first. SM64DS
@@ -235,6 +235,42 @@ launcher through shared memory (frames) and standard input (keys); the 3DS OS la
 the frames to the 3DS screens, send the 3DS buttons as input packets), so the runtime itself needs few changes. Then link,
 make a 3dsx and start SM64DS on the console.
 
+## 9. 3DS port, stage 3: Super Mario 64 DS runs on a New 3DS (2026-12-21)
+
+The runtime's 3DS changes are on the `3ds` branch of the owner's fork of Nds Game Studio: the ARM32 context switch, a
+3DS OS layer (`os_3ds.c`) and a 3DS memory profile (`#ifdef __3DS__`). `tools/n2c_lift.py --link` builds a 3dsx (call
+tables, data addresses, libctru). The 3dsx is sent with the netloader; the ROM is read from the SD card.
+
+**OS layer.** DS memory is mirrored at the DS addresses with `svcControlProcessMemory` (section 4), so `nds_mem` is 0.
+On the PC the runtime writes its frames to shared memory for the launcher and reads key packets on standard input; on
+the 3DS a thread of `os_3ds.c` plays the launcher (it copies the frames to the two screens at each VBlank and sends the
+buttons and the touch screen as input packets). Sound goes through the DSP. The libctru linear heap is limited to 8 MB so
+that the regular heap gets the rest (94 MB of 124 MB application memory).
+
+**Memory profile.** 256 × 192 frames, 2048 polygons, an 8 MB texture arena, no GBA slot, a 4 MB main stack, and the
+8 MB call table on the heap. Code plus `.bss` of SM64DS end at 0x0191B0C0, below the DS addresses.
+
+**Result (New 3DS, SM64DS, measured).**
+
+| Item | Result |
+|---|---|
+| Start | the game starts, shows its touch screen, and after a touch shows the title screen (logo and copyright line) on the top screen |
+| Run | 3,600 frames, then a clean exit back to the Homebrew Launcher |
+| Game speed | the game swaps 3D frames about 47 times per second (2,833 swaps in 60 s) |
+| Frames shown | about 6 per second; 7.5 per second after spreading the helper threads over cores 0-2 (render thread alone on core 2) |
+
+The game swaps 3D frames at about 47 per second while only 6 to 7.5 frames per second are shown, which points at
+drawing as the bottleneck: `nitro-pc` draws 2D and 3D in software on its render thread. How close the game logic itself
+is to real time has not been measured separately. The next step is drawing the 3D polygons with the PICA200
+GPU (citro3d): `gx3d.c` already builds per-frame lists of transformed polygons and decoded textures, which map onto GPU
+triangles. 2D could follow the same way. These are plans, not measured.
+
+Problems found and fixed on the console: the call table did not fit in the default heap; exit crashed in
+`hidScanInput` because libctru closed HID while the launcher thread still ran; the single-buffered screens were never
+presented (`gfxSwapBuffers`); ending the process with `svcExitProcess` left the Homebrew Launcher's netloader unusable,
+so exit goes through libctru's `exit()`. The DSP firmware file had been moved out of `/3ds/` on the SD card; a copy was
+put back.
+
 ## Appendix: how to reproduce
 
 ```sh
@@ -244,4 +280,5 @@ sh tools/gcc_survey.sh <decomp> <out>/survey <out>/gen       # as is
 # re-running on a copy with u64/s64 aligned(4) gives the second row of 3.3
 <venv with capstone 5.0.7>/bin/python tools/n2c_lift.py --ngs <nds-game-studio> \
     --recipe <nds-game-studio>/native/games/IREO.json.gz --rom <rom.nds> --out <local dir>   # section 7
+# --link and the ASMP recipe build the SM64DS 3dsx of section 9 (the fork's 3ds branch checked out)
 ```
