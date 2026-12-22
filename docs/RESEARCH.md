@@ -381,6 +381,38 @@ After both fixes the console showed the sky, the flyover, Mario leaving the pipe
 then Yoshi, who walked, turned and jumped (the map turned with him). No stop was logged in runs of 3 to 4 minutes.
 Peach's letter, which the emulator shows first, was not captured on the console. Not checked.
 
+## 13. 3DS port, stage 7: the GPU composes the screens, about 30 frames shown per second (2026-12-22)
+
+Before this stage the render thread drew both 2D engines on the CPU, read the GPU's 3D picture back, mixed everything
+per pixel and copied the result to the screens. In gameplay (Yoshi in front of the castle, `--profile`) that took
+3D 4 to 7 ms, engine A 12 to 19 ms and engine B 11 to 17 ms a frame; the game itself ran at 59 to 60 frames per second
+but only 95 to 104 frames were shown in 5 s. A timing split of the line work (both engines, one thread) gave
+backgrounds 4.0 ms, objects 4.2 ms, windows 0.2 ms and the per-pixel mix 12.1 ms: the mix was the largest part.
+
+**The GPU composes.** Each finished 2D line now goes into a 256x256 texture in the GPU's tiled layout, with the
+mix's alpha meaning kept (255 solid, 0 "show 3D here", eva*16 blended over 3D). The GPU draws each screen in four
+passes: the 2D pixels with alpha 0, the 3D picture (the 3D target's colour buffer used as a texture, no read-back),
+the 2D pixels with alpha above 0 blended over it, then the master brightness as a constant colour. The result goes
+straight to the display framebuffers; the CPU copy is gone. A data-cache flush by `svcFlushProcessDataCache` took
+0.5 ms where the GSP service call took about 2.5 ms.
+
+**Painting instead of searching.** On lines without windows, without second blend targets and with no brightness
+effect, the layers are drawn back to front instead of searching the top two layers for each pixel. A check on the
+console compared the two methods on 852 464 lines: no pixel differed. In gameplay 99.98 % of lines qualify.
+
+Both are the per-game value `nds_gpu_compose` (this game only; other games and the PC builds unchanged).
+
+Result: 3D about 4 ms, lines of engine A about 7 ms and of engine B about 10 ms, GPU step about 1.6 ms. Frames shown
+in 5 s: 146 to 166 (132 to 190 in the final build), about 30 per second. Title, file select, Peach's letter (seen on
+the console for the first time), gameplay and the turning map matched the emulator (NooDS). The file select's bottom
+screen is bluish on the GPU path and was whitish in a capture of the old CPU path: that capture had caught a fade; the
+emulator shows the bluish screen too.
+
+Not reached: 60 frames shown per second. One frame still costs about 22 ms on the render thread. A helper thread on
+core 1 for one engine gained little (17.1 ms against 18.4 ms), most likely because it shares that core with the sound
+thread at the same priority. Next candidates: backgrounds and objects drawn by the GPU, a better place for the helper,
+or overlapping the 3D preparation with the 2D lines.
+
 ## Appendix: how to reproduce
 
 ```sh
