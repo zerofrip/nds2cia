@@ -413,6 +413,48 @@ core 1 for one engine gained little (17.1 ms against 18.4 ms), most likely becau
 thread at the same priority. Next candidates: backgrounds and objects drawn by the GPU, a better place for the helper,
 or overlapping the 3D preparation with the 2D lines.
 
+## 14. 3DS port, stage 8: about 60 frames shown per second (2026-12-22)
+
+Measurements on the console, gameplay with Yoshi in front of the castle, each from a temporary debug build:
+
+- **Spare time per core** (a lowest-priority counting thread on each core): core 2 (render thread) idle about 30 %,
+  core 0 (game) 15 to 30 %, core 1 about 10 %. The render thread took about 22 ms and then waited for the next
+  VBlank, so it drew every other one.
+- **Parts of a line** (CPU time of both threads): engine A objects 2.1 ms, painting 4 ms, texture writes 4 ms; engine
+  B background 5.8 ms (BG3, a rotated 128x128 affine map with a 16-bit map), objects 4.2 ms, painting 4.5 ms,
+  texture writes 3.6 ms. All of engine A's objects were below the screen (y 192).
+
+Changes to the line code, each checked on the console against the old code by a debug build that compared every
+texel (0 differences over 737 280 lines):
+
+- the engine's values in locals: with `-fno-strict-aliasing` each store to a line buffer made the compiler load them
+  again for each pixel;
+- objects whose lines are all below the screen are dropped once per frame instead of being tested on every line;
+- the texel conversion by two tables (red and green, blue);
+- the lines of one row of tiles go to 8 line buffers that stay in the cache, and the texture is written tile by
+  tile in memory order: before, each line wrote scattered texels across 64 cache lines of the texture, and the whole
+  screen also went through a 192 KB buffer that nothing read;
+- the affine 16-bit-map background is drawn once per frame into a 128x128 picture and read once per pixel, instead
+  of three dependent reads (map entry, tile, palette) per pixel.
+
+The frame then took about 13 ms on average, but only 44 to 52 frames were shown per second. Two causes, both found
+by logging the slow frames:
+
+- **The helper thread on core 1 was held up.** About 20 % of frames took more than 16 ms, with every stage slower. The
+  render thread's waits for the helper added up to 0.8 s per 300 frames, the longest 20 ms: core 1 is shared with the
+  system, and the helper was stopped while holding a piece of work. Starting the helper on engine B while the render
+  thread prepared the 3D, and a version where the render thread no longer waited for a helper that had not started,
+  did not change this. Without the helper the frame took 14 ms with almost no slow frames.
+- **The game's VBlanks are uneven.** They came 12 to 20 ms apart, so a frame drawn in 14 ms often missed the next one
+  and waited for the one after: in the run without the helper, 260 of about 560 VBlanks were skipped and 158 to 165
+  frames were shown in 5 s, about 32 per second. The game now takes a snapshot at every VBlank into
+  a second buffer (about 1.7 ms of the game thread), and the render thread, done with a frame, goes on at once with
+  the newest snapshot.
+
+Result: 295 to 298 frames shown in 5 s (about 60 per second), the game at 59 to 60 frames per second; title, file
+select, Peach's letter and gameplay as before (Nds Game Studio fork, `3ds` branch, value `nds_gpu_compose`, this
+game only; the line-code changes apply to all games with the same pixels).
+
 ## Appendix: how to reproduce
 
 ```sh
