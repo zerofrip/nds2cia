@@ -153,6 +153,7 @@ def main():
     lifter.msr_apsr = bool(patches.get("msr_apsr"))
     lifter.sub_modes = bool(patches.get("sub_modes"))
     lifter.jump_shift = bool(patches.get("jump_shift"))
+    lifter.insn_exact = bool(patches.get("insn_exact"))
     t0 = time.time()
     plan = nb.overlay_plan(game) if multi else None
     if multi:
