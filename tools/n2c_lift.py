@@ -149,6 +149,8 @@ def main():
     lifter.arm_stack = bool(patches.get("arm_stack")) and lifter.eh_end_catch is None
     lifter.armcc_thumb = bool(patches.get("armcc_thumb"))
     lifter.mwcc_thumb_switch = bool(patches.get("mwcc_thumb_switch"))
+    lifter.entry_first = bool(patches.get("entry_first"))
+    lifter.msr_apsr = bool(patches.get("msr_apsr"))
     t0 = time.time()
     plan = nb.overlay_plan(game) if multi else None
     if multi:
