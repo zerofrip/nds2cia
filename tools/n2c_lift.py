@@ -151,6 +151,7 @@ def main():
     lifter.mwcc_thumb_switch = bool(patches.get("mwcc_thumb_switch"))
     lifter.entry_first = bool(patches.get("entry_first"))
     lifter.msr_apsr = bool(patches.get("msr_apsr"))
+    lifter.sub_modes = bool(patches.get("sub_modes"))
     t0 = time.time()
     plan = nb.overlay_plan(game) if multi else None
     if multi:
@@ -170,7 +171,7 @@ def main():
                 bodies.append(lifter.lift(name, addr, thumb))
                 for sub_addr, sub_name in list(lifter.new_subs.items()):
                     if sub_addr not in done:
-                        queue.append((sub_addr, sub_name, thumb))
+                        queue.append((sub_addr, sub_name, lifter.sub_is_thumb(sub_addr, thumb)))
             if len(lifter.flag_funcs) + len(lifter.gosub_funcs) == before:
                 break
     protos = {n for n in set(re.findall(r"CALL[FX]\((\w+)\)", "\n".join(bodies))) if not n.startswith("nds_")}
