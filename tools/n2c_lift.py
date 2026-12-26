@@ -282,6 +282,7 @@ def link(a, nb, game, patches, names, lifter, plan, multi, rt_objs, rt_all, lobj
     gen.append('const char nds_runtime_version[] = "3ds";')
     data = [(n, addr) for n, addr in sorted(game.data.items()) if n not in rt_all and re.fullmatch(r"[A-Za-z_]\w*", n)]
     gen += ["const unsigned nds_addr_%s = 0x%08xu;" % (n, addr) for n, addr in data]
+    gen.append('const char nds2cia_game[] = "%s"; /* os_3ds.c: sdmc:/nds2cia/args_<code>.txt */' % game.code)
     gen_path = out / "lift" / "tables.c"
     gen_path.write_text("\n".join(gen) + "\n")
     gobj = out / "obj" / "tables.o"
