@@ -89,7 +89,7 @@ def main():
 
     # 2. the game from the recipe and the ROM, with the per-game patches (as native_build.py)
     game = recipe.RecipeGame(a.recipe, a.rom)
-    patches = nb.game_patches(game.code)
+    patches = nb.game_patches(game.code, True) if getattr(game, "twl", False) else nb.game_patches(game.code)
     if "stack_args" in patches:
         arm2c.set_stack_args(int(patches["stack_args"]))
     for addr, name in patches.get("names", {}).items():
@@ -267,6 +267,7 @@ def link(a, nb, game, patches, names, lifter, plan, multi, rt_objs, rt_all, lobj
     gen.append("}; const unsigned nds_fn_count = %d;" % len(table))
     gen.append("extern char %s[]; void *const nds_entry_fn = %s;" % (names[game.entry], names[game.entry]))
     gen.append("const u32 nds_build_info_offset = 0x%x;" % game.build_info)
+    gen.append("const u32 nds_twl_info_offset = 0x%x;" % getattr(game, "twl_info", 0))
     gen.append("const int nds_has_c = 0;")
     gen += ["const u32 %s = %s;" % (name, patches.get("values", {}).get(name, "0")) for name in nb.PATCH_VALUES]
     open_screen = patches.get("functions", {}).get("nds_open_screen")
